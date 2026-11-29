@@ -1055,43 +1055,106 @@ for (const box of document.querySelectorAll('.flat')) {
   flatResizeObs.observe(box);
 }
 
-/* ---------------- Скачивание ---------------- */
+/* ---------------- Descargas de Activos CAD / BIM / GIS ---------------- */
 
 function save(blob, name) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  try {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.style.display = 'none';
+    a.href = url;
+    a.download = name;
+    a.setAttribute('download', name);
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+
+    if (typeof a.click === 'function') {
+      a.click();
+    } else {
+      const evt = new MouseEvent('click', { bubbles: true, cancelable: true, view: window });
+      a.dispatchEvent(evt);
+    }
+
+    if (window.showCadToast) {
+      window.showCadToast(`✓ Descargando archivo: ${name}`, 3500);
+    }
+
+    setTimeout(() => {
+      try {
+        a.remove();
+        URL.revokeObjectURL(url);
+      } catch (e) {}
+    }, 20000);
+  } catch (err) {
+    console.error('Error al iniciar descarga:', err);
+    if (window.showCadToast) {
+      window.showCadToast(`Error al guardar archivo: ${err.message || err}`, 4000);
+    }
+  }
 }
 
-document.querySelectorAll('.dl[data-format]').forEach((btn) =>
-  btn.addEventListener('click', async () => {
-    if (!model || btn.classList.contains('busy')) return;
-    const fmt = FORMATS[btn.dataset.format];
-    if (!fmt) return;
-    const sp = btn.querySelector('span');
-    if (sp) sp.dataset.busy = t('dl.busy');
-    btn.classList.add('busy');
-    try {
-      // сначала файл, потом списание: если сборка файла упала, кредиты остаются на месте
-      const blob = await fmt.make(model);
-      const q = await consume(model.id);
-      if (!q.ok) { renderQuota(0, false); lockDownloads(true); return; }
-      const name = `urbanized_${model.center.lat.toFixed(4)}_${model.center.lon.toFixed(4)}_${model.size}m.${fmt.ext}`;
-      save(blob, name);
-      billing.track(`dl:${fmt.ext}`);
-    } catch (err) {
-      console.error(err);
-      setStatus('status.fileError', { error: true, vars: { ext: fmt.ext.toUpperCase() } });
-    } finally {
-      btn.classList.remove('busy');
-      renderQuota(await quotaStatus(), true);
+// Función maestra de descarga accesible globalmente
+async function triggerFormatDownload(formatKey, triggerBtn = null) {
+  const currentModel = model || (typeof window.getActiveModelData === 'function' ? window.getActiveModelData() : null);
+  if (!currentModel) {
+    if (window.showCadToast) {
+      window.showCadToast('No hay un modelo 3D activo para descargar. Genera el modelo primero.', 3500);
     }
-  }),
-);
+    return;
+  }
+
+  const fmt = FORMATS[formatKey];
+  if (!fmt) {
+    console.error('Formato no soportado:', formatKey);
+    if (window.showCadToast) {
+      window.showCadToast(`Formato "${formatKey}" no disponible.`, 3000);
+    }
+    return;
+  }
+
+  if (triggerBtn && triggerBtn.classList.contains('busy')) return;
+  if (triggerBtn) triggerBtn.classList.add('busy');
+
+  const label = fmt.label || formatKey.toUpperCase();
+  if (window.showCadToast) {
+    window.showCadToast(`Compilando archivo ${label}... Por favor espera un momento.`);
+  }
+
+  try {
+    const blob = await fmt.make(currentModel);
+    if (!blob) throw new Error('El compilador no retornó datos para ' + label);
+
+    await consume(currentModel.id || 'model');
+    const latStr = currentModel.center?.lat ? currentModel.center.lat.toFixed(4) : 'site';
+    const lonStr = currentModel.center?.lon ? currentModel.center.lon.toFixed(4) : '';
+    const sizeStr = currentModel.size ? `${currentModel.size}m` : '';
+    const name = `urbanized_${latStr}_${lonStr}_${sizeStr}.${fmt.ext}`.replace(/__+/g, '_');
+
+    save(blob, name);
+    billing.track(`dl:${fmt.ext}`);
+  } catch (err) {
+    console.error('Error durante compilación de descarga:', err);
+    if (window.showCadToast) {
+      window.showCadToast(`Error al compilar ${label}: ${err.message || String(err)}`, 4500);
+    }
+    setStatus('status.fileError', { error: true, vars: { ext: fmt.ext.toUpperCase() } });
+  } finally {
+    if (triggerBtn) triggerBtn.classList.remove('busy');
+    renderQuota(await quotaStatus(), true);
+  }
+}
+window.downloadActiveModelFormat = triggerFormatDownload;
+
+// Delegación global de clics para capturar cualquier botón .dl[data-format]
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('.dl[data-format]');
+  if (!btn) return;
+  e.preventDefault();
+  const formatKey = btn.dataset.format;
+  if (formatKey) {
+    triggerFormatDownload(formatKey, btn);
+  }
+});
 
 /* ---------------- Разрез по линии на карте ---------------- */
 
